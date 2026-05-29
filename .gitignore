@@ -1,0 +1,16 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+.env
+
+# Database
+chroma_db/
+*.sqlite3
+
+# Logs and OS files
+*.log
+daemon.err
+daemon.out
+.DS_Store
+Thumbs.db
