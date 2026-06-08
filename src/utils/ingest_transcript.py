@@ -1,7 +1,8 @@
 import json
 import os
+# pyrefly: ignore [missing-import]
 from langchain.text_splitter import RecursiveCharacterTextSplitter
-from vector_store import vector_db
+from src.db.chroma_store import vector_db
 
 transcript_path = r"C:\Users\LENOVO\.gemini\antigravity-ide\brain\2a0b02f1-ea3e-4ac2-b9b0-b6f52785368b\.system_generated\logs\transcript.jsonl"
 

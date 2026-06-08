@@ -1,5 +1,8 @@
 import os
+import re
+import datetime
 from groq import Groq
+# pyrefly: ignore [missing-import]
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 class BrainEngine:
@@ -11,12 +14,56 @@ class BrainEngine:
         )
         self.groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
         self.model = "llama-3.1-8b-instant"
+    
+    def _extract_temporal_filters(self, query: str):
+        """
+        Extract date filters from natural language queries.
+        Returns (date_from, date_to) as ISO strings or (None, None).
+        """
+        query_lower = query.lower()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        
+        if "yesterday" in query_lower:
+            yesterday = now - datetime.timedelta(days=1)
+            date_from = yesterday.replace(hour=0, minute=0, second=0).isoformat()
+            date_to = yesterday.replace(hour=23, minute=59, second=59).isoformat()
+            return date_from, date_to
+        
+        if "today" in query_lower:
+            date_from = now.replace(hour=0, minute=0, second=0).isoformat()
+            date_to = now.isoformat()
+            return date_from, date_to
+        
+        if "last week" in query_lower or "past week" in query_lower:
+            week_ago = now - datetime.timedelta(days=7)
+            date_from = week_ago.replace(hour=0, minute=0, second=0).isoformat()
+            date_to = now.isoformat()
+            return date_from, date_to
+        
+        # Match "last N days"
+        match = re.search(r'last\s+(\d+)\s+days?', query_lower)
+        if match:
+            days = int(match.group(1))
+            date_from = (now - datetime.timedelta(days=days)).replace(hour=0, minute=0, second=0).isoformat()
+            date_to = now.isoformat()
+            return date_from, date_to
+        
+        return None, None
         
     def generate_chat_response(self, text: str) -> str:
-        from vector_store import vector_db
-        # Retrieve context from the Brain
+        from src.db.chroma_store import vector_db
+        
+        # Extract temporal intent from the query
+        date_from, date_to = self._extract_temporal_filters(text)
+        
+        # Hybrid search: vector similarity + metadata filters
         try:
-            results = vector_db.search(text, n_results=5)
+            results = vector_db.hybrid_search(
+                query=text, 
+                n_results=5,
+                date_from=date_from,
+                date_to=date_to
+            )
             context = "\n".join(results.get('documents', [[]])[0])
         except Exception:
             context = "No context available."

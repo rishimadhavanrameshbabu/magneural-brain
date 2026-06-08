@@ -49,15 +49,15 @@ def setup_windows_startup(base_dir, py_exec):
     startup_dir = Path(os.getenv('APPDATA')) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     vbs_path = startup_dir / "magneural_brain.vbs"
     
-    daemon_script = base_dir / "daemon.py"
+    bat_path = base_dir / "run_daemon.bat"
     
-    if not daemon_script.exists():
-        print(f"Warning: Daemon script not found at {daemon_script}")
+    if not bat_path.exists():
+        print(f"Warning: Startup batch file not found at {bat_path}")
         return
         
-    # VBScript runs the python process hidden (0)
+    # VBScript runs the batch script via cmd.exe hidden (0)
     vbs_content = f'''Set WshShell = CreateObject("WScript.Shell")
-WshShell.Run """{py_exec}"" ""{daemon_script}""", 0, False
+WshShell.Run "cmd.exe /c ""{bat_path}""", 0, False
 '''
     with open(vbs_path, 'w') as f:
         f.write(vbs_content)

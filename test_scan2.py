@@ -1,0 +1,1 @@
+from dotenv import load_dotenv; load_dotenv(); from src.services.telemetry_daemon import run_startup_scan; run_startup_scan([r'C:\Users\LENOVO\Documents\Codex\2026-06-02\you-know-about-kkel-and-mag\outputs\call-audit-engine', r'C:\Users\LENOVO\Documents\Codex\2026-06-02\you-know-about-kkel-and-mag\work'])
