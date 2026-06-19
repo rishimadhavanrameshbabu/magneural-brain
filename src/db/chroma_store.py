@@ -1,109 +1,82 @@
-import os
-os.environ["ANONYMIZED_TELEMETRY"] = "False"
+import asyncio
+import hashlib
 import chromadb
-from chromadb.utils import embedding_functions
+from chromadb.config import Settings
+from src.utils.logger import get_logger
 
-class VectorStore:
-    def __init__(self, persist_directory="./chroma_db"):
-        self.persist_directory = persist_directory
-        self.client = chromadb.PersistentClient(path=self.persist_directory)
-        
-        self.embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-            model_name="all-MiniLM-L6-v2"
-        )
-        
-        self.collection = self.client.get_or_create_collection(
-            name="magneural_memory",
-            embedding_function=self.embedding_fn
-        )
+log = get_logger("chroma")
 
-    def upsert_memory(self, text: str, metadata: dict, doc_id: str):
-        """Upsert a memory chunk. Safe to call on existing IDs (updates instead of crashing)."""
-        self.collection.upsert(
-            documents=[text],
-            metadatas=[metadata],
-            ids=[doc_id]
-        )
+_CLIENT = None
+_COLLECTION = None
+_WRITE_LOCK: asyncio.Lock | None = None
 
-    # Keep legacy add_memory as an alias for backward compat during migration
-    def add_memory(self, text: str, metadata: dict, doc_id: str):
-        self.upsert_memory(text, metadata, doc_id)
+def init_chroma(persist_dir: str, collection_name: str) -> None:
+    global _CLIENT, _COLLECTION, _WRITE_LOCK
+    if _CLIENT is not None:
+        return
 
-    def embed_text(self, text: str) -> list:
-        """Generate an embedding vector for the given text. Returns a list of floats (384-dim)."""
-        return self.embedding_fn([text])[0]
+    _CLIENT = chromadb.PersistentClient(
+        path=persist_dir,
+        settings=Settings(anonymized_telemetry=False),
+    )
+    _COLLECTION = _CLIENT.get_or_create_collection(
+        name=collection_name,
+        metadata={"hnsw:space": "cosine"},
+    )
+    _WRITE_LOCK = asyncio.Lock()
+    log.info("ChromaDB initialised",
+             extra={"extra": {"dir": persist_dir, "collection": collection_name}})
 
-    def hybrid_search(self, query: str, n_results: int = 5, where: dict = None, 
-                      date_from: str = None, date_to: str = None):
-        """
-        Hybrid search: vector similarity + metadata filters.
-        
-        Args:
-            query: The search text (will be embedded automatically by ChromaDB)
-            n_results: Max results to return
-            where: ChromaDB metadata filter dict, e.g. {"module": "Call Audit Engine"}
-            date_from: ISO date string for file_mtime lower bound (inclusive)
-            date_to: ISO date string for file_mtime upper bound (inclusive)
-        
-        Returns:
-            ChromaDB query results dict with documents, metadatas, distances, ids
-        """
-        # Build compound where filter
+async def write_document(doc_id: str, text: str, embedding: list, metadata: dict) -> None:
+    assert _WRITE_LOCK is not None, "init_chroma() must be called before write_document()"
+    async with _WRITE_LOCK:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, _sync_upsert, doc_id, text, embedding, metadata)
+    log.info("Document written to ChromaDB", extra={"extra": {"doc_id": doc_id}})
+
+def _sync_upsert(doc_id: str, text: str, embedding: list, metadata: dict) -> None:
+    _COLLECTION.upsert(
+        ids=[doc_id],
+        documents=[text],
+        embeddings=[embedding],
+        metadatas=[metadata],
+    )
+
+def content_hash(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
+
+def is_duplicate(text_hash: str) -> bool:
+    results = _COLLECTION.get(where={"content_hash": {"$eq": text_hash}}, limit=1)
+    return len(results["ids"]) > 0
+
+# For backwards compatibility with API routers that expect vector_db
+class VectorStoreFacade:
+    def hybrid_search(self, query: str, n_results: int = 5, date_from: str = None, date_to: str = None):
         conditions = []
-        
-        if where:
-            # If caller passed a simple dict like {"module": "X"}, convert to conditions
-            for key, value in where.items():
-                conditions.append({key: {"$eq": value}})
-        
         if date_from:
-            conditions.append({"file_mtime": {"$gte": date_from}})
-        
+            conditions.append({"mtime": {"$gte": date_from}})
         if date_to:
-            conditions.append({"file_mtime": {"$lte": date_to}})
-        
-        # Build the final where clause
+            conditions.append({"mtime": {"$lte": date_to}})
+            
         final_where = None
         if len(conditions) == 1:
             final_where = conditions[0]
         elif len(conditions) > 1:
             final_where = {"$and": conditions}
-        
-        kwargs = {
-            "query_texts": [query],
-            "n_results": n_results
-        }
+            
+        kwargs = {"query_texts": [query], "n_results": n_results}
         if final_where:
             kwargs["where"] = final_where
             
         try:
-            return self.collection.query(**kwargs)
-        except Exception as e:
-            # If the filtered search fails (e.g., no matching metadata keys yet),
-            # fall back to pure semantic search
-            print(f"[ChromaDB] Filtered search failed ({e}), falling back to pure semantic search")
-            return self.collection.query(query_texts=[query], n_results=n_results)
-
-    def search(self, query: str, n_results: int = 5, where: dict = None):
-        """Legacy search method — delegates to hybrid_search for backward compat."""
-        return self.hybrid_search(query=query, n_results=n_results, where=where)
-        
+            return _COLLECTION.query(**kwargs)
+        except Exception:
+            return _COLLECTION.query(query_texts=[query], n_results=n_results)
+            
     def get_all_nodes(self, include_embeddings=False):
         includes = ['metadatas', 'documents']
         if include_embeddings:
             includes.append('embeddings')
-        return self.collection.get(include=includes)
+        return _COLLECTION.get(include=includes)
 
-    def get_all_ids(self) -> list:
-        """Return all document IDs in the collection."""
-        result = self.collection.get(include=[])
-        return result.get("ids", [])
-
-    def get_by_ids(self, ids: list, include_embeddings=True):
-        """Fetch specific documents by their IDs, optionally with embeddings."""
-        includes = ['metadatas', 'documents']
-        if include_embeddings:
-            includes.append('embeddings')
-        return self.collection.get(ids=ids, include=includes)
-
-vector_db = VectorStore()
+vector_db = VectorStoreFacade()

@@ -1,0 +1,11 @@
+groq_models:
+  - id: "llama-3.1-8b-instant"
+    priority: 1
+  - id: "llama3-70b-8192"
+    priority: 2
+  - id: "gemma2-9b-it"
+    priority: 3
+
+fallback_behavior: "local_ollama"
+local_ollama_endpoint: "http://localhost:11434"
+local_ollama_model: "llama3.2"
